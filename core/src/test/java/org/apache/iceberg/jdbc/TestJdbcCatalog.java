@@ -42,6 +42,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.hadoop.conf.Configuration;
@@ -68,6 +69,7 @@ import org.apache.iceberg.exceptions.AlreadyExistsException;
 import org.apache.iceberg.exceptions.NamespaceNotEmptyException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
 import org.apache.iceberg.exceptions.NoSuchTableException;
+import org.apache.iceberg.hadoop.HadoopFileIO;
 import org.apache.iceberg.hadoop.Util;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.relocated.com.google.common.collect.ImmutableMap;
@@ -186,6 +188,27 @@ public class TestJdbcCatalog extends CatalogTests<JdbcCatalog> {
     // second initialization should not fail even if tables are already created
     jdbcCatalog.initialize("test_jdbc_catalog", properties);
     jdbcCatalog.initialize("test_jdbc_catalog", properties);
+  }
+
+  @Test
+  public void closesFileIOWhenInitializeFails() {
+    CloseCountingFileIO.CLOSE_COUNT.set(0);
+
+    Map<String, String> properties = Maps.newHashMap();
+    properties.put(CatalogProperties.WAREHOUSE_LOCATION, this.tableDir.toAbsolutePath().toString());
+    properties.put(
+        CatalogProperties.URI,
+        "jdbc:sqlite:" + this.tableDir.resolve("missing").resolve("catalog.db").toAbsolutePath());
+    properties.put(CatalogProperties.FILE_IO_IMPL, CloseCountingFileIO.class.getName());
+
+    JdbcCatalog jdbcCatalog = new JdbcCatalog();
+    jdbcCatalog.setConf(conf);
+
+    assertThatThrownBy(() -> jdbcCatalog.initialize("test_jdbc_catalog", properties))
+        .isInstanceOf(UncheckedSQLException.class)
+        .hasMessageContaining("Failed to connect");
+
+    assertThat(CloseCountingFileIO.CLOSE_COUNT.get()).isEqualTo(1);
   }
 
   @Test
@@ -1337,5 +1360,15 @@ public class TestJdbcCatalog extends CatalogTests<JdbcCatalog> {
     }
 
     return false;
+  }
+
+  public static class CloseCountingFileIO extends HadoopFileIO {
+    static final AtomicInteger CLOSE_COUNT = new AtomicInteger();
+
+    @Override
+    public void close() {
+      CLOSE_COUNT.incrementAndGet();
+      super.close();
+    }
   }
 }
